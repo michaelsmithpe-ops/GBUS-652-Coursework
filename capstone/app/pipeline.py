@@ -32,7 +32,9 @@ Workflow (a fixed pipeline; code decides the order, not a model):
   call in the run; input_tokens includes cached tokens; seconds = time spent waiting on Claude,
   not on people). Only this program writes that file; never edit it by hand.
 
-Model: claude-sonnet-5-5 with the server-side refusal fallback (as in week 5). System prompts are
+Model: claude-sonnet-5-5 with the server-side refusal fallback (as in week 5), or another model
+from MODELS with --model (week 7: --model claude-haiku-5-5, which has no fallback). All three
+agents use the same model in a run. System prompts are
 prompts/shared.txt + the role file, cached. The API key is read ONLY from API-Key.txt in the
 folder above the repository, at run time, and is never printed, logged, or written to any file.
 """
@@ -66,7 +68,7 @@ SERVER = HERE / "fgb_mcp_server.py"
 KEY_FILE = ROOT.parent.parent / "API-Key.txt"           # GBUS-652-Course/API-Key.txt (above the repo)
 DECISIONS_FILE = Path(os.environ.get("FGB_DECISIONS_FILE") or HERE / "decisions.json")   # tests may override
 
-MODEL = "claude-sonnet-5-5"
+MODEL = "claude-sonnet-5-5"                             # default; --model changes it for one run
 MAX_TOKENS = 16000
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 MAX_TOOL_CALLS = 20                                     # per agent per step
@@ -76,8 +78,24 @@ CONTROL_ROOM_RUNG = 3                                   # ROE-4.1: rung 3+ needs
 DRY_REJECT_STEPS: set[int] = set()                      # --dry-reject: dry-run reviewer says REJECT here
 DRY_OVERRUNG_STEPS: set[int] = set()                    # --dry-overrung: dry-run analyst says LOW + rung 6
 
-# USD per million tokens for claude-sonnet-5-5 (cached 2026-11-03; verify before the business case).
-PRICE = {"in": 2.00, "out": 10.00, "cache_read": 0.10, "cache_write": 2.50}
+# The models --model accepts. USD per million tokens, from the live pricing page (checked
+# 2026-12-02). cache_write = the 5-minute cache we use. Haiku 5.5 charges its higher prices
+# for any single call whose whole prompt (input + cache read + cache write) is over 100,000
+# tokens; Sonnet 5.5 has no such tier. Haiku 5.5 has no server-side refusal fallback, so
+# its calls go out without it (a refusal is still caught: stop_reason "refusal").
+MODELS = {
+    "claude-sonnet-5-5": {
+        "price": {"in": 2.00, "out": 10.00, "cache_read": 0.10, "cache_write": 2.50},
+        "long_over": None, "long_price": None,
+        "fallback": True,
+    },
+    "claude-haiku-5-5": {
+        "price": {"in": 0.10, "out": 0.50, "cache_read": 0.01, "cache_write": 0.125},
+        "long_over": 100_000,
+        "long_price": {"in": 0.50, "out": 2.50, "cache_read": 0.05, "cache_write": 0.625},
+        "fallback": False,
+    },
+}
 
 ROLES = {
     "analyst":  {"prompt": "analyst.txt",  "server_role": "analyst",  "submit": SUBMIT_ASSESSMENT},
@@ -98,13 +116,22 @@ def preview(text: str, n: int = 160) -> str:
     return one if len(one) <= n else one[:n] + "..."
 
 
+def call_cost(part: dict, model: str | None = None) -> float:
+    """Actual cost of ONE Claude call (cache prices included). Priced per call because
+    Haiku 5.5's price tier depends on the size of each call's prompt."""
+    m = MODELS[model or MODEL]
+    prompt = part["in"] + part["cache_read"] + part["cache_write"]
+    p = m["long_price"] if m["long_over"] and prompt > m["long_over"] else m["price"]
+    return (part["in"] * p["in"] + part["out"] * p["out"] + part["cache_read"] * p["cache_read"]
+            + part["cache_write"] * p["cache_write"]) / 1_000_000
+
+
 def cost_of(u: dict) -> float:
-    return (u["in"] * PRICE["in"] + u["out"] * PRICE["out"] + u["cache_read"] * PRICE["cache_read"]
-            + u["cache_write"] * PRICE["cache_write"]) / 1_000_000
+    return u["cost"]
 
 
 def new_usage() -> dict:
-    return {"calls": 0, "in": 0, "out": 0, "cache_read": 0, "cache_write": 0, "seconds": 0.0}
+    return {"calls": 0, "in": 0, "out": 0, "cache_read": 0, "cache_write": 0, "seconds": 0.0, "cost": 0.0}
 
 
 def add_usage(total: dict, part: dict) -> None:
@@ -209,10 +236,11 @@ async def run_agent(role: str, session: ClientSession, mcp_tools: list, client, 
             # Two cache breakpoints: the system prompt (marked in system_prompt()), and the
             # top-level automatic one, which moves to the end of the conversation on every call,
             # so each turn of the tool loop re-reads everything before it from the cache.
+            fallback = ({"betas": [FALLBACK_BETA], "fallbacks": "default"}
+                        if MODELS[MODEL]["fallback"] else {})
             resp = await client.beta.messages.create(
                 model=MODEL, max_tokens=MAX_TOKENS, system=system_prompt(role), tools=tools,
-                messages=messages, betas=[FALLBACK_BETA], fallbacks="default",
-                cache_control={"type": "ephemeral"})
+                messages=messages, cache_control={"type": "ephemeral"}, **fallback)
         except anthropic.RateLimitError:
             log.record("agent_error", step=step, role=role, error="rate limited")
             return None, "\n".join(texts), usage
@@ -229,6 +257,7 @@ async def run_agent(role: str, session: ClientSession, mcp_tools: list, client, 
         part = {"calls": 1, "in": u.input_tokens or 0, "out": u.output_tokens or 0,
                 "cache_read": getattr(u, "cache_read_input_tokens", 0) or 0,
                 "cache_write": getattr(u, "cache_creation_input_tokens", 0) or 0}
+        part["cost"] = call_cost(part)
         add_usage(usage, part)
         for b in resp.content:
             if b.type == "text" and b.text.strip():
@@ -742,11 +771,14 @@ def write_index(log, event_id, steps, pv, total, cost, last, args) -> None:
 
 
 def main() -> None:
+    global MODEL
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Run the Fort GBUS counter-drone pipeline for one event.")
     ap.add_argument("--event", required=True, help="event ID, 01-11")
     ap.add_argument("--steps", default="all", help="'all' (default), 'last', or e.g. '1,4,7'")
     ap.add_argument("--dry-run", action="store_true", help="no API calls: test the plumbing only")
+    ap.add_argument("--model", default=MODEL, choices=sorted(MODELS),
+                    help=f"Claude model for all three agents (default {MODEL})")
     who = ap.add_mutually_exclusive_group()
     who.add_argument("--interactive", action="store_true", help="you type the operator and control-room decisions")
     who.add_argument("--web", action="store_true",
@@ -758,6 +790,7 @@ def main() -> None:
                     help="dry run only: the canned analyst says threat LOW + rung 6 (gun) at these steps "
                          "(to test the escalation guardrail for free)")
     args = ap.parse_args()
+    MODEL = args.model                      # every log line, index row and course-log line uses it
     if args.dry_overrung:
         if not args.dry_run:
             sys.exit("--dry-overrung only works with --dry-run.")

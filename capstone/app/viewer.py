@@ -336,16 +336,21 @@ def operator_controls(live: dict, req: dict) -> None:
 LAUNCH_LOG = RUNS / "launcher.log"          # pipeline output for runs started from this page
 
 
-def cost_per_step() -> float | None:
-    """Average real-run cost per step, from run-index.csv and the archived indexes in runs/archive/
-    (for the estimate on the REAL button; archived runs are not shown anywhere else)."""
+LAUNCH_MODEL = "claude-sonnet-5-5"           # runs started from this page use pipeline.py's default model
+
+
+def cost_per_step(model: str = LAUNCH_MODEL) -> float | None:
+    """Average real-run cost per step for ONE model, from run-index.csv and the archived indexes in
+    runs/archive/ (for the estimate on the REAL button; archived runs are not shown anywhere else).
+    Runs on other models (e.g. week-7 Haiku runs) are left out: costs are never mixed across models."""
     cost = steps = 0.0
     for path in [RUNS / "run-index.csv", *sorted((RUNS / "archive").glob("*/run-index.csv"))]:
         if not path.exists():
             continue
         with open(path, newline="", encoding="utf-8") as f:
             for r in csv.DictReader(f):
-                if r["dry_run"].strip().lower() == "false" and r["cost_usd"]:
+                if (r["dry_run"].strip().lower() == "false" and r["cost_usd"]
+                        and r.get("model", "").strip() == model):
                     cost += float(r["cost_usd"])
                     steps += len(r["steps"].split())
     return cost / steps if steps else None
@@ -414,7 +419,8 @@ def start_run_panel() -> None:
                 start_run(ev, steps, True, reject)
         else:
             cps = cost_per_step()
-            est = f"about ${cps * count:.2f} (${cps:.2f} per step, from your past runs)" if cps else "unknown"
+            est = (f"about ${cps * count:.2f} (${cps:.2f} per step, from your past {LAUNCH_MODEL} runs)"
+                   if cps else "unknown")
             st.warning(f"**REAL run: calls the Claude API and costs money.** Estimate: {est}.")
             ok = st.checkbox("I confirm: start a REAL run", key="start-confirm")
             if st.button(f"Start REAL run: event {ev}, {count} step(s)", key="start-real-btn", type="primary",

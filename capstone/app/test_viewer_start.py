@@ -56,11 +56,13 @@ def texts(at) -> str:
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     print(f"Temp runs folder: {TMP}")
-    # A fake past real run in the temp index, so the cost estimate has something to average.
+    # A fake past real run in the temp index, so the cost estimate has something to average,
+    # plus a Haiku run that must be left out (the page launches Sonnet 5.5; never mix models).
     (TMP / "run-index.csv").write_text(
         "run_id,event,steps,dry_run,prompts,model,model_calls,input_tokens,cache_read,cache_write,"
         "output_tokens,cost_usd,final_rung,final_outcome,code_grade,human_grade,human_notes\n"
-        "fake-real,07,1 2,FALSE,v1/x,m,0,0,0,0,0,0.5000,2,x,,,\n", encoding="utf-8")
+        "fake-real,07,1 2,FALSE,v1/x,claude-sonnet-5-5,0,0,0,0,0,0.5000,2,x,,,\n"
+        "fake-haiku,07,7,FALSE,v1/x,claude-haiku-5-5,0,0,0,0,0,9.0000,2,x,,,\n", encoding="utf-8")
 
     at = AppTest.from_file(PAGE, default_timeout=60).run()
     check(not at.exception, "page loads with no live run")
@@ -74,7 +76,7 @@ def main() -> None:
     real = at.button(key="start-real-btn")
     check(real.disabled, "REAL button disabled until the confirm box is ticked")
     check("calls the Claude API and costs money" in texts(at) and "$0.25 per step" in texts(at),
-          "REAL warning with a cost estimate ($0.25/step from the index)")
+          "REAL warning with a cost estimate ($0.25/step from the index; the Haiku run left out)")
     at.checkbox(key="start-confirm").check().run()
     check(not at.button(key="start-real-btn").disabled, "REAL button enabled after confirm (NOT clicked)")
     at.checkbox(key="start-confirm").uncheck().run()

@@ -1,8 +1,9 @@
 """Compare Claude models on the Ridgeway test orders.
 
-Runs every row of ridgeway/test-cases.csv through orders.py on each model
+Runs every row of test-cases.csv (this folder) through orders.py on each model
 named with --models, checks each result in code, appends one JSON line per
-case to runs/compare.jsonl, and ends with a cost/speed table per model.
+case to runs/compare.jsonl (this folder), and ends with a cost/speed table per
+model. Prices come from week-07/prices.csv.
 
 A case PASSES only when:
   - the order lines match expected_lines exactly (same SKUs and quantities,
@@ -10,10 +11,10 @@ A case PASSES only when:
   - needs_person matches (yes = true, no = false).
 
 Example:
-    .venv\\Scripts\\python.exe week-07\\compare.py --models claude-sonnet-5 claude-haiku-5-5
-    .venv\\Scripts\\python.exe week-07\\compare.py --models claude-haiku-5-5 --volume 6000
+    .venv\\Scripts\\python.exe week-07\\ridgeway\\compare.py --models claude-sonnet-5 claude-haiku-5-5
+    .venv\\Scripts\\python.exe week-07\\ridgeway\\compare.py --models claude-haiku-5-5 --volume 6000
 
-Every case is a real (paid) API call. Prices come from prices.csv.
+Every case is a real (paid) API call.
 """
 
 import argparse
@@ -28,9 +29,9 @@ import anthropic
 
 import orders
 
-HERE = Path(__file__).resolve().parent
-TEST_CASES = HERE / "ridgeway" / "test-cases.csv"
-PRICES = HERE / "prices.csv"
+HERE = Path(__file__).resolve().parent          # week-07/ridgeway
+TEST_CASES = HERE / "test-cases.csv"
+PRICES = HERE.parent / "prices.csv"             # week-07/prices.csv (shared with the capstone comparison)
 RUNS_DIR = HERE / "runs"
 LOG = RUNS_DIR / "compare.jsonl"
 

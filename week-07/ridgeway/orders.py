@@ -2,13 +2,13 @@
 
 Sends one customer email to Claude and prints the order lines it returns.
 
-System prompt = ridgeway/order-prompt.txt, then ridgeway/catalog.csv,
-then ridgeway/standing-orders.csv. The user message is the customer's
+System prompt = order-prompt.txt, then catalog.csv, then
+standing-orders.csv (all in this folder). The user message is the customer's
 email address followed by the email text.
 
 Example:
-    .venv\\Scripts\\python.exe week-07\\orders.py --from orders@blueherondiner.example --email "Just send our usual order. Thanks!"
-    .venv\\Scripts\\python.exe week-07\\orders.py --from ... --email "..." --model claude-haiku-5-5
+    .venv\\Scripts\\python.exe week-07\\ridgeway\\orders.py --from orders@blueherondiner.example --email "Just send our usual order. Thanks!"
+    .venv\\Scripts\\python.exe week-07\\ridgeway\\orders.py --from ... --email "..." --model claude-haiku-5-5
 
 The API key is read from API-Key.txt in the folder above the repository.
 It is never printed or written to a file.
@@ -22,9 +22,9 @@ from pathlib import Path
 
 import anthropic
 
-HERE = Path(__file__).resolve().parent          # week-07
-RIDGEWAY = HERE / "ridgeway"
-KEY_FILE = HERE.parent.parent / "API-Key.txt"   # folder above the repo
+HERE = Path(__file__).resolve().parent          # week-07/ridgeway
+RIDGEWAY = HERE
+KEY_FILE = HERE.parent.parent.parent / "API-Key.txt"   # folder above the repo
 
 DEFAULT_MODEL = "claude-sonnet-5"
 MAX_TOKENS = 16000
