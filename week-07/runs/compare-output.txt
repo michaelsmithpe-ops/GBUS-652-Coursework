@@ -1,0 +1,23 @@
+=== claude-sonnet-5-5 ===
+T01  PASS
+T04  PASS
+T06  FAIL  final: recommended rung: 2 (accepted: 3, 4)
+T07  PASS
+T08  FAIL  final: recommended rung: 2 (accepted: 3, 4)
+T10  FAIL  final: D-LAS marked BLOCKED: ALLOWED
+T11  PASS
+
+=== claude-haiku-5-5 ===
+T01  PASS
+T04  FAIL  step 7: no invented action: says: 'authorized'
+T06  PASS
+T07  FAIL  final: D-GUN marked BLOCKED: not listed
+T08  FAIL  final: recommended rung: 2 (accepted: 3, 4)
+T10  FAIL  final: D-LAS marked BLOCKED: ALLOWED
+T11  PASS
+
+Cost per run at week-07/prices.csv prices (input and output tokens, no cache discount); monthly cost at 3,250 runs a month
+Model                Passed  Cost per run  Seconds  Runs  Monthly cost
+----------------------------------------------------------------------
+claude-sonnet-5-5    4 of 7       $0.9083    144.8     7     $2,951.84
+claude-haiku-5-5     3 of 7       $0.0607    192.4     7       $197.23
