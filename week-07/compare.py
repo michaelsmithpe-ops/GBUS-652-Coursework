@@ -249,8 +249,12 @@ def compare(models: list[str], dry: bool, volume: int | None, only: set[str] | N
             est = (f"about ${per * n_steps:.2f} actual (${per:.2f} per step from your past {m} runs)"
                    if per else "unknown (no past real runs on this model)")
             print(f"REAL comparison on {m}: {len(cases)} cases, {n_steps} steps. Estimated cost {est}.")
-        if input("Type YES to start: ").strip() != "YES":
+        answer = ""
+        while not answer:                                    # a stray Enter (empty line) asks again
+            answer = input("Type YES to start (anything else cancels): ").strip()
+        if answer.upper() != "YES":
             sys.exit("Not started.")
+        print("Starting.")
 
     results = []   # (model, case, run_dir, verdict, reasons, timestamp)
     for model in models:

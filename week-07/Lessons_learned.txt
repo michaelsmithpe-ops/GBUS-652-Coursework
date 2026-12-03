@@ -1,0 +1,11 @@
+Lessons learned.
+
+1. Over the course of a given week, for about 95% of the time there is no drone aloft and nothing coming over the sensor output.  However, the need remains in place for 24x7 coverage and the decision aid to be working and looking for drones (i.e. Rung 0) around the clock.  So first, we should add as Alert Agent or Tool that runs 24x7 and looks for one or more of the sensors output (as mentioned below, likely running on about a 30 second interval).  When one or more sensor produces a detection, then the Alert Agent/Tool initiates the rest of the counter drone decision aid process (Analysis Agent and Review Agent and so forth).  
+
+2. This Alert Agent/Tool could either be in a cheaper tool (i.e., Haiku) or completely in code requiring no model calls.
+
+3. During a step-wise run through the counter-drone process, the agents call each of the tools for each step.  After running several test events, it is clear that this is unnecessary.  The only input file that changes from step to step is the sensor event output.  All the other input files or tools (i.e., weather, health, rules, notices, check-site, line of fire, and roe, etc.) do not change from step to step.  We should change the process so that these tools are only called once by the analyst, reviewer, or safety agents, once during any drone engagement. The only tool/file called during step 2+ is the sensor-reading tool and events.csv.    
+
+4. For 24x7 operations, the system should perform on a 30 second tempo.  When there is no drone aloft, The Alert Agent/Tool operates at Rung 0 and checks the sensor onput for drone detection at a some specified interval (maybe 30 seconds).  When there is a drone detected and reported by the sensor output, then the Alert Agent/Tool activates the counter drone decision aid system (Analyst Agent, et. al.).  Once activated the steps occur at 30 second intervals.  For instance, for a 20 minute drone engagement, there will be approximately 40 steps of the counter-drone tools.  All tools and files are needed for the first step, But the only tools or files needed for subsequent steps is the events and sensor output file.
+
+To the maximum extent possible, the reviewer agent and the safety agent need to be code based guardrail tools rather than AI based decision agents.   
