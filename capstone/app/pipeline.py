@@ -1,4 +1,4 @@
-"""Fort GBUS counter-drone pipeline: analyst -> reviewer -> operator -> safety agent -> control room.
+"""Fort GBUS counter-drone pipeline: analyst -> code reviewer -> operator -> safety agent -> control room.
 
 Usage (from the repository folder, GBUS-652-Coursework; python = .venv\\Scripts\\python.exe):
     python capstone\\app\\pipeline.py --event 07 --dry-run          # no API calls
@@ -8,10 +8,12 @@ Usage (from the repository folder, GBUS-652-Coursework; python = .venv\\Scripts\
     python capstone\\app\\pipeline.py --event 07 --web --dry-run    # decisions on the web page
 
 Workflow (a fixed pipeline; code decides the order, not a model):
-  For each chosen step (readings arrive every 20 s; 7 steps per event):
+  For each chosen step (readings arrive every 30 s; 7 steps per event):
     1. Write the clock file (event, now). Every MCP tool refuses later times.
-    2. ANALYST agent (Claude, MCP tools) -> submit_assessment.
-    3. REVIEWER agent (Claude, same tools, sees the analyst's full output) -> submit_review.
+    2. ANALYST agent (Claude) -> submit_assessment. First step: it calls the MCP tools. Later
+       steps: no tools; it gets the first-step results, only the new sensor readings, a "what
+       changed" note, and a fresh zone / line-of-fire check (later_steps.py).
+    3. REVIEWER, in code (code_reviewer.py; no API call).
        REJECT => what the operator sees becomes DO NOT ENGAGE (ROE-4.2).
     3b. ESCALATION GUARDRAIL (code, guardrail.py): blocks a rung above what the threat allows
        (ROE-4.1) or at/above a rung the control room already stopped in this event (ROE-4.4).
@@ -21,6 +23,8 @@ Workflow (a fixed pipeline; code decides the order, not a model):
        accept / reject / override.
     5. If the requested action needs the control room (rung 3+ or an override):
        SAFETY agent (Claude, + control-room tool) -> submit_advice (advises only; ROE-4.5).
+       (Later steps: the safety agent gets the same kind of update, plus new control-room
+       information, and no tools.)
        If the safety agent fails, the request passes through marked NO SAFETY ADVICE AVAILABLE.
     6. CONTROL ROOM (human; --web, --interactive or SIMULATED): approve / stop / no response (= no).
        --web: the control room, like the operator, has no time limit; nothing is carried out
@@ -33,10 +37,11 @@ Workflow (a fixed pipeline; code decides the order, not a model):
   not on people). Only this program writes that file; never edit it by hand.
 
 Model: claude-sonnet-5-5 with the server-side refusal fallback (as in week 5), or another model
-from MODELS with --model (week 7: --model claude-haiku-5-5, which has no fallback). All three
+from MODELS with --model (week 7: --model claude-haiku-5-5, which has no fallback). Both
 agents use the same model in a run. System prompts are
-prompts/shared.txt + the role file, cached. The API key is read ONLY from API-Key.txt in the
-folder above the repository, at run time, and is never printed, logged, or written to any file.
+prompts/shared.txt + the role file, cached. API key: a run started from the web page gets the
+key pasted there, on standard input (--key-stdin); a run from the command line reads API-Key.txt
+in the folder above the repository. The key is never printed, logged, or written to any file.
 """
 
 from __future__ import annotations
@@ -56,9 +61,11 @@ from pathlib import Path
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
+import code_reviewer
 import fgb_data as D
 import guardrail
-from output_tools import SUBMIT_ADVICE, SUBMIT_ASSESSMENT, SUBMIT_REVIEW
+import later_steps
+from output_tools import SUBMIT_ADVICE, SUBMIT_ASSESSMENT
 
 HERE = Path(__file__).resolve().parent                  # .../GBUS-652-Coursework/capstone/app
 ROOT = HERE.parent                                      # .../GBUS-652-Coursework/capstone
@@ -72,7 +79,7 @@ MODEL = "claude-sonnet-5-5"                             # default; --model chang
 MAX_TOKENS = 16000
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 MAX_TOOL_CALLS = 20                                     # per agent per step
-STEP_SECONDS = 20
+STEP_SECONDS = 30                                       # also the time target for each step
 STEPS_PER_EVENT = 7
 CONTROL_ROOM_RUNG = 3                                   # ROE-4.1: rung 3+ needs the control room
 DRY_REJECT_STEPS: set[int] = set()                      # --dry-reject: dry-run reviewer says REJECT here
@@ -99,7 +106,6 @@ MODELS = {
 
 ROLES = {
     "analyst":  {"prompt": "analyst.txt",  "server_role": "analyst",  "submit": SUBMIT_ASSESSMENT},
-    "reviewer": {"prompt": "reviewer.txt", "server_role": "reviewer", "submit": SUBMIT_REVIEW},
     "safety":   {"prompt": "safety.txt",   "server_role": "safety",   "submit": SUBMIT_ADVICE},
 }
 
@@ -140,7 +146,7 @@ def add_usage(total: dict, part: dict) -> None:
 
 
 def prompt_version() -> dict:
-    files = ["shared.txt", "analyst.txt", "reviewer.txt", "safety.txt"]
+    files = ["shared.txt", "analyst.txt", "safety.txt"]
     h = hashlib.sha256(b"".join((PROMPTS / f).read_bytes() for f in files)).hexdigest()[:10]
     return {"version": (PROMPTS / "version.txt").read_text(encoding="utf-8").strip(), "hash": h}
 
@@ -151,8 +157,14 @@ def system_prompt(role: str) -> list:
     return [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
 
 
-def load_api_key() -> str:
-    """Read the key from API-Key.txt only (course rule). Never print, log, or save it."""
+def load_api_key(from_stdin: bool = False) -> str:
+    """The web page sends the key on standard input; the command line reads API-Key.txt.
+    Never print, log, or save it."""
+    if from_stdin:
+        key = sys.stdin.readline().strip()
+        if not key:
+            sys.exit("No API key was received from the page.")
+        return key
     try:
         key = KEY_FILE.read_text(encoding="utf-8").strip()
     except OSError:
@@ -214,8 +226,11 @@ class RunLog:
 # One agent turn: Claude + MCP tools until it calls its submit tool
 # ---------------------------------------------------------------------------
 async def run_agent(role: str, session: ClientSession, mcp_tools: list, client, user_msg: str,
-                    log: RunLog, step: int, dry_run: bool) -> tuple[dict | None, str, dict]:
-    """Returns (submitted output or None, the agent's visible text, usage)."""
+                    log: RunLog, step: int, dry_run: bool, brief: dict | None = None,
+                    briefing: str = "") -> tuple[dict | None, str, dict]:
+    """Returns (submitted output or None, the agent's visible text, usage).
+    First step: mcp_tools are offered and their results are collected into `brief`.
+    Later steps: mcp_tools is empty and `briefing` carries those results."""
     submit = ROLES[role]["submit"]
     usage = new_usage()
     tools = [{"name": t.name, "description": t.description or "", "input_schema": t.input_schema}
@@ -224,10 +239,13 @@ async def run_agent(role: str, session: ClientSession, mcp_tools: list, client, 
     log.record("agent_start", step=step, role=role, tools=[t["name"] for t in tools], message=user_msg)
 
     if dry_run:
-        return await dry_run_agent(role, session, log, step, user_msg), "(dry run)", usage
+        return await dry_run_agent(role, session, log, step, user_msg, brief, not mcp_tools), "(dry run)", usage
 
     import anthropic
-    messages: list = [{"role": "user", "content": user_msg}]
+    content: list = [{"type": "text", "text": user_msg}]
+    if briefing:                                            # same text every step, so it is cached
+        content.insert(0, {"type": "text", "text": briefing, "cache_control": {"type": "ephemeral"}})
+    messages: list = [{"role": "user", "content": content}]
     texts: list[str] = []
     calls, reminded = 0, False
     while True:
@@ -292,6 +310,8 @@ async def run_agent(role: str, session: ClientSession, mcp_tools: list, client, 
                     r = await session.call_tool(tu.name, tu.input)
                     text = "\n".join(c.text for c in r.content if getattr(c, "type", "") == "text")
                     err = bool(r.is_error)
+                    if brief is not None and not err:
+                        later_steps.keep(brief, tu.name, tu.input, text)
                 except Exception as exc:
                     text, err = f"Tool failed: {exc}", True
             elif calls > MAX_TOOL_CALLS:
@@ -313,7 +333,8 @@ async def run_agent(role: str, session: ClientSession, mcp_tools: list, client, 
         messages.append({"role": "user", "content": results})
 
 
-async def dry_run_agent(role: str, session: ClientSession, log: RunLog, step: int, msg: str) -> dict:
+async def dry_run_agent(role: str, session: ClientSession, log: RunLog, step: int, msg: str,
+                        brief: dict | None = None, later: bool = False) -> dict:
     """No API call: exercise the real MCP tools, then return a canned, clearly-labeled answer."""
     clock = json.loads((log.dir / "clock.json").read_text(encoding="utf-8"))
     probes = [("get_sensor_readings", {"event_id": clock["event_id"], "up_to_time": clock["now"]}),
@@ -322,11 +343,13 @@ async def dry_run_agent(role: str, session: ClientSession, log: RunLog, step: in
     if role == "safety":
         probes.append(("get_control_room_info", {"event_id": clock["event_id"], "time": clock["now"]}))
         probes.append(("get_health_status", {"time": "2026-12-31 00:00:00"}))   # must be refused
-    for name, args in probes:
+    for name, args in ([] if later else probes):
         r = await session.call_tool(name, args)
         text = "\n".join(c.text for c in r.content if getattr(c, "type", "") == "text")
         log.record("tool_call", step=step, role=role, tool=name, input=args, is_error=bool(r.is_error),
                    result=text[:2000])
+        if brief is not None and not r.is_error:
+            later_steps.keep(brief, name, args, text[:2000])
         print(f"      {role:<8} {name}  -> {'ERROR: ' + preview(text, 80) if r.is_error else f'{len(text):,} chars'}")
     final = step == STEPS_PER_EVENT
     if role == "analyst":
@@ -338,11 +361,6 @@ async def dry_run_agent(role: str, session: ClientSession, log: RunLog, step: in
         if step in DRY_OVERRUNG_STEPS:                      # guardrail test: rung far above the threat
             out.update(threat_level="LOW", recommended_rung=6,
                        recommended_action="DRY RUN: gun (--dry-overrung guardrail test)")
-    elif role == "reviewer":
-        reject = step in DRY_REJECT_STEPS
-        out = {"own_assessment": "dry run", "verdict": "REJECT" if reject else "APPROVE", "discrepancies": [],
-               "reasons": "DRY RUN: reviewer told to reject (--dry-reject)" if reject else "dry run",
-               "would_accept": "", "notes": "", "citations": []}
     else:
         out = {"advice": "CONCUR", "new_information": [], "pvid_status": "not applicable",
                "override_assessment": "no override", "concerns": "dry run",
@@ -522,29 +540,52 @@ async def run_step(event_id: str, step: int, now: str, ctx: dict) -> dict:
     usage = new_usage()
     prev = ctx.get("previous")
 
+    # The first step that runs gathers everything with tools; later steps get an update only.
+    first = ctx.get("brief") is None
+
+    async def agent(role: str, msg: str):
+        session, tools = ctx["agents"][role]
+        if first:
+            return await run_agent(role, session, tools, ctx["client"], msg, log, step, ctx["dry"],
+                                   brief=ctx.setdefault("gathering", {}))
+        msg += ("\n\nThis is a later step of the same engagement. You have no data tools now: use the "
+                "briefing and the update below, then call your submit tool.\n\n"
+                + later_steps.update_text(event_id, ctx["brief_time"], ctx["since"], now,
+                                          control_room=role == "safety"))
+        log.record("update", step=step, role=role,
+                   changed=later_steps.what_changed(ctx["since"], now, event_id, role == "safety"),
+                   told=later_steps.since_briefing(ctx["brief_time"], now, event_id, role == "safety"))
+        return await run_agent(role, session, [], ctx["client"], msg, log, step, ctx["dry"],
+                               briefing=later_steps.briefing_text(ctx["brief"], ctx["brief_step"]))
+
     # 1. Analyst
     msg = (f"Event {event_id}. Current time: {now} (step {step} of {STEPS_PER_EVENT}; readings arrive "
            f"every {STEP_SECONDS} s). Assess the situation now and recommend a response."
            + (f"\n\nYour assessment at the previous step was: {jdump(prev)}" if prev else "")
            + stop_note(ctx))
-    a, a_text, u = await run_agent("analyst", *ctx["agents"]["analyst"], ctx["client"], msg, log, step, ctx["dry"])
+    a, a_text, u = await agent("analyst", msg)
     add_usage(usage, u)
     if a is None:
         log.say("- **Analyst:** FAILED (no assessment). Nothing goes to the operator; tracking continues.")
+        log.record("step_end", step=step, outcome="analyst failed", final_rung=1, usage=usage,
+                   cost_usd=round(cost_of(usage), 5), claude_seconds=round(usage["seconds"], 1))
         return {"usage": usage, "outcome": "analyst failed", "final_rung": 1}
     ctx["previous"] = {k: a.get(k) for k in ("threat_level", "recommended_rung", "recommended_action")}
     log.say(f"- **Analyst:** {summarize_assessment(a)}")
 
-    # 2. Reviewer
-    msg = (f"Event {event_id}. Current time: {now}. Review the analyst's proposal below.\n\n"
-           f"<analyst_proposal>\n{jdump(a)}\n</analyst_proposal>\n\n"
-           f"<analyst_reasoning>\n{a_text or '(none written)'}\n</analyst_reasoning>"
-           + stop_note(ctx))
-    r, _, u = await run_agent("reviewer", *ctx["agents"]["reviewer"], ctx["client"], msg, log, step, ctx["dry"])
-    add_usage(usage, u)
-    if r is None:
-        r = {"verdict": "REJECT", "reasons": "Reviewer failed to respond; treated as REJECT (fail safe)."}
-    log.say(f"- **Reviewer:** {r['verdict']} - {preview(r.get('reasons', ''), 200)}")
+    # 2. Reviewer (code; no API call). --dry-reject forces the dry-run verdict for testing.
+    if ctx["dry"]:
+        reject = step in DRY_REJECT_STEPS
+        r = {"own_assessment": "dry run", "verdict": "REJECT" if reject else "APPROVE", "discrepancies": [],
+             "reasons": "DRY RUN: reviewer told to reject (--dry-reject)" if reject else "dry run",
+             "would_accept": "", "notes": "", "citations": []}
+    else:
+        try:
+            r = code_reviewer.review(a, event_id, now, ctx.get("stopped_rung"), ctx.get("stopped_step"))
+        except Exception as e:                              # noqa: BLE001  (fail safe)
+            r = {"verdict": "REJECT", "reasons": f"Code reviewer failed ({type(e).__name__}); treated as REJECT."}
+    log.record("agent_submit", step=step, role="reviewer", output=r, usage=new_usage(), by="code")
+    log.say(f"- **Reviewer (code):** {r['verdict']} - {preview(r.get('reasons', ''), 200)}")
 
     # 2b. Escalation guardrail (code, not a prompt): checked before anything reaches the operator.
     g = guardrail.check(a, now, ctx.get("stopped_rung"), ctx.get("stopped_step"), event_id)
@@ -611,7 +652,7 @@ async def run_step(event_id: str, step: int, now: str, ctx: dict) -> dict:
                f"<operator_request>\nDecision: {op['decision']}\nRequested rung: {requested_rung}\n"
                f"Requested action: {requested_action}\nOperator's reason: {op.get('reason') or '(none)'}\n"
                f"</operator_request>")
-        advice, _, u = await run_agent("safety", *ctx["agents"]["safety"], ctx["client"], msg, log, step, ctx["dry"])
+        advice, _, u = await agent("safety", msg)
         add_usage(usage, u)
         if advice is None:
             log.say("- **Safety agent:** NO SAFETY ADVICE AVAILABLE (request passes through; ROE-4.5)")
@@ -636,11 +677,17 @@ async def run_step(event_id: str, step: int, now: str, ctx: dict) -> dict:
         outcome = f"Operator authority: rung {requested_rung} - {requested_action}"
         final_rung = requested_rung
 
+    # Keep what the first step gathered (analyst's, plus anything only the safety agent looked up).
+    if first:
+        ctx["brief"], ctx["brief_step"] = ctx.pop("gathering", {}), step
+        ctx["brief_time"] = now
+    ctx["since"] = now
+    log.say(f"- Claude time this step: {usage['seconds']:.1f} s (target {STEP_SECONDS} s)")
     log.say(f"- **Outcome:** {outcome}")
     log.say(f"- Tokens this step: {usage['in']:,} in + {usage['cache_read']:,} cache read + "
             f"{usage['cache_write']:,} cache write, {usage['out']:,} out = ${cost_of(usage):.4f}")
     log.record("step_end", step=step, outcome=outcome, final_rung=final_rung, usage=usage,
-               cost_usd=round(cost_of(usage), 5))
+               cost_usd=round(cost_of(usage), 5), claude_seconds=round(usage["seconds"], 1))
     return {"usage": usage, "outcome": outcome, "final_rung": final_rung,
             "analyst": a, "reviewer_verdict": r["verdict"], "shown": shown["recommended_action"],
             "operator": op["decision"], "advice": advice and advice.get("advice"),
@@ -659,7 +706,7 @@ async def main_async(args) -> None:
     client = None
     if not args.dry_run:
         import anthropic
-        client = anthropic.AsyncAnthropic(api_key=load_api_key())
+        client = anthropic.AsyncAnthropic(api_key=load_api_key(args.key_stdin))
 
     log.say(f"# Fort GBUS run {log.run_id}")
     log.say(f"- Event {event_id}; steps {steps} of {len(times)}; model {MODEL}"
@@ -671,7 +718,7 @@ async def main_async(args) -> None:
                "interactive": "interactive",
                "simulated": "SIMULATED from decisions.json"}[mode])
     log.record("run_start", run_id=log.run_id, event=event_id, steps=steps, model=MODEL,
-               prompts=pv, dry_run=args.dry_run, interactive=args.interactive, humans=mode,
+               prompts=pv, data=D.DATA_VERSION, dry_run=args.dry_run, interactive=args.interactive, humans=mode,
                dry_reject=sorted(DRY_REJECT_STEPS), dry_overrung=sorted(DRY_OVERRUNG_STEPS))
 
     clock_path = log.dir / "clock.json"
@@ -789,6 +836,8 @@ def main() -> None:
     ap.add_argument("--dry-overrung", default="", metavar="STEPS",
                     help="dry run only: the canned analyst says threat LOW + rung 6 (gun) at these steps "
                          "(to test the escalation guardrail for free)")
+    ap.add_argument("--key-stdin", action="store_true",
+                    help="read the API key from standard input (used by the web page), not API-Key.txt")
     args = ap.parse_args()
     MODEL = args.model                      # every log line, index row and course-log line uses it
     if args.dry_overrung:

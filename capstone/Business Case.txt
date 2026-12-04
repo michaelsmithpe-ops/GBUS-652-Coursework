@@ -1,0 +1,23 @@
+Business Case
+
+Volume of drone activity. 
+
+Each week this is the estimated drone workload
+
+1. 10 events lasting 20 minutes each of a Group 1 RW drone with low threat using RF protocol for an innocent civilian hobbyist  
+2. 2 events lasting 90 minutes each of a Group 2 RW drone with a medium threat using a commercial protocol where a non-army organization wants to surveil the activities on Fort GBUS
+3. 1 event lasting 30 minutes with a high threat where an adversary sends a Group 2 FW Drone using encrypted protocols to damage property or take pictures of Fort GBUS
+4. 1 event lasting 30 minutes with a critical threat where an adversary sends a Group 2 FW drone using no RF protocols to severely damage property or injure personnel on Fort GBUS
+5. 2 events lasting 30 minutes where a blue friendly drone is used to examine some feature on Fort GBUS
+6. Events 1, 2, 3, and 5 are mostly (80%) daytime events.  Event 4 is always a nighttime event.
+7. Costs for failure to stop the drone in events 1 and 5 are zero.  Costs for failure to stop the drone in all other events is significant and cannot be estimated. 
+
+Staff needed to man the counter drone operations
+
+1. With no AI agent.  Daytime - three drone operators; two additional control room personnel.  Nighttime - two drone operators and one additional control room personnel
+
+2. With a functional AI agent.  Daytime - two drone operators; one additional control room personnel. Nighttime - one drone operator and no additional control room personnel. 
+
+Daytime is 0600 to 1800 hours, nighttime is 1800 to 0600 hours
+
+Cost per staff per week: operator costs is $50 an hour which is $4,200 per manweek (12 hours x 7 days).  Control room costs are $75 per hour which is $6,300 per manweek (12 hours x 7 days)

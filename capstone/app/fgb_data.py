@@ -21,6 +21,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 INPUTS = ROOT / "inputs"
 
+DATA_VERSION = "v2-30s"            # recorded in each run's log
+EVENT_FILES = {"v2-30s": "events.csv", "v1-20s": "events-v1.csv"}
+
+
+def events_file(version: str | None = DATA_VERSION) -> Path:
+    """The sensor readings a run used. Runs logged before 2026-12-03 have no version: 20 s data."""
+    return INPUTS / EVENT_FILES.get(version or "v1-20s", "events.csv")
+
+
 WEEK_START = datetime(2026, 11, 30, 0, 0)
 WEEK_END = datetime(2026, 12, 5, 23, 59, 59)
 CRITICAL_ASSETS = ["Z-FUEL", "Z-HQ", "Z-HOUSE", "Z-AIR"]          # ROE-2.7

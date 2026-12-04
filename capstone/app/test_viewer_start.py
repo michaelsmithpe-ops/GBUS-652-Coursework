@@ -66,21 +66,63 @@ def main() -> None:
 
     at = AppTest.from_file(PAGE, default_timeout=60).run()
     check(not at.exception, "page loads with no live run")
-    check(at.checkbox(key="start-dry").value is True, "'Dry run' is ticked by default")
-    labels = [b.label for b in at.button]
-    check(any(l.startswith("Start DRY RUN") for l in labels), "Start DRY RUN button shown")
-    check(not any(l.startswith("Start REAL") for l in labels), "no REAL button while 'Dry run' is ticked")
+    check(at.selectbox(key="mode").value == "Playback Old Run", "Mode starts at Playback Old Run")
+    check(at.text_input(key="api-key").disabled, "key box greyed in playback")
+    check(not [b for b in at.button if str(b.key).startswith("start-")], "no start buttons in playback")
 
-    # REAL: look, never click
-    at.checkbox(key="start-dry").uncheck().run()
-    real = at.button(key="start-real-btn")
-    check(real.disabled, "REAL button disabled until the confirm box is ticked")
-    check("calls the Claude API and costs money" in texts(at) and "$0.25 per step" in texts(at),
-          "REAL warning with a cost estimate ($0.25/step from the index; the Haiku run left out)")
-    at.checkbox(key="start-confirm").check().run()
-    check(not at.button(key="start-real-btn").disabled, "REAL button enabled after confirm (NOT clicked)")
-    at.checkbox(key="start-confirm").uncheck().run()
-    at.checkbox(key="start-dry").check().run()
+    # REAL, with a FAKE key and the key check and process start replaced: nothing leaves the machine
+    import anthropic
+    import subprocess
+    sent = {}
+
+    class FakeClient:
+        def __init__(self, **kw):
+            class Models:
+                def list(self, **_):
+                    return []
+            self.models = Models()
+
+    class Pipe:
+        def write(self, b):
+            sent["data"] = sent.get("data", b"") + b
+
+        def close(self):
+            pass
+
+    class FakeProc:
+        stdin = Pipe()
+
+        def __init__(self, cmd, **kw):
+            sent["cmd"], sent["env"] = cmd, kw.get("env", {})
+
+        def poll(self):
+            return 0
+
+    real_client, real_popen = anthropic.Anthropic, subprocess.Popen
+    anthropic.Anthropic, subprocess.Popen = FakeClient, FakeProc
+    fake = "FAKE-KEY-for-testing-only"
+    try:
+        at.selectbox(key="mode").select("Live Run (Needs API Key)").run()
+        check(not at.text_input(key="api-key").disabled, "key box active in Live Run")
+        check(at.button(key="start-real-btn").disabled, "REAL button disabled with no key")
+        check("calls the Claude API and costs money" in texts(at) and "$0.25 per step" in texts(at),
+              "REAL warning with a cost estimate ($0.25/step; the Haiku run left out)")
+        at.checkbox(key="start-confirm").check().run()
+        check(at.button(key="start-real-btn").disabled, "still disabled: confirmed but no key")
+        at.text_input(key="api-key").input(fake).run()
+        check(not at.button(key="start-real-btn").disabled, "enabled with accepted key + confirm")
+        at.button(key="start-real-btn").click().run()
+        check(sent.get("data") == (fake + "\n").encode(), "key sent to the run on standard input")
+        check("--key-stdin" in sent["cmd"] and not any(fake in c for c in sent["cmd"]), "key not on the command line")
+        check(fake not in sent["env"].values(), "key not in the environment")
+        check(at.text_input(key="api-key").value == "", "key box cleared when the run starts")
+        check(not [p for p in TMP.rglob("*") if p.is_file() and fake.encode() in p.read_bytes()],
+              "key not written to any file in the runs folder")
+    finally:
+        anthropic.Anthropic, subprocess.Popen = real_client, real_popen
+
+    at.selectbox(key="mode").select("Live Dry Run (Free with no AI)").run()
+    check(at.text_input(key="api-key").disabled, "key box greyed in dry-run mode")
 
     # 1. start a dry run from the page
     at.selectbox(key="start-event").select("07").run()
@@ -119,14 +161,21 @@ def main() -> None:
     check(any(x.key == "start-dry-btn" for x in at.button), "Start control back after the run ends")
     check("finished" in texts(at) and "selected below for replay" in texts(at), "page says the run finished, kept for replay")
     check(at.selectbox(key="event").value == "07", f"page STAYS on event 07 (not 01): {at.selectbox(key='event').value}")
-    check(at.checkbox(key="incl-dry").value is True, "'Include dry runs' turned on for a finished dry run")
+    check(not any(c.key == "incl-dry" for c in at.checkbox), "no 'Include dry runs' box")
     check(at.selectbox(key="replay-run").value == run_dir.name, f"finished run selected for replay: {at.selectbox(key='replay-run').value}")
-    check(at.select_slider(key="time").value == "2026-12-03 08:21:40", f"slider on the run's last step: {at.select_slider(key='time').value}")
+    check(at.select_slider(key="time").value == "2026-12-03 08:22:30", f"slider on the run's last step: {at.select_slider(key='time').value}")
     t = texts(at)
     check("DO NOT ENGAGE" in t and "**Operator** (web): **REJECT**" in t, "the finished run's decisions are on screen")
     at.run()
     check(at.selectbox(key="event").value == "07" and at.selectbox(key="replay-run").value == run_dir.name,
           "still on the finished run after another redraw")
+    at.select_slider(key="time").set_value("step0").run()
+    check(run_dir.name in at.selectbox(key="replay-run").options, "moving the slider keeps the dry run on screen")
+    at.selectbox(key="event").select("01").run()
+    at.selectbox(key="event").select("07").run()
+    check("(none)" == at.selectbox(key="replay-run").value
+          and run_dir.name not in at.selectbox(key="replay-run").options,
+          "after moving to another event, the dry run has dropped out of the list")
 
     # Safety: nothing but dry runs was ever started
     dirs = [d.name for d in TMP.iterdir() if d.is_dir()]

@@ -68,7 +68,7 @@ r = s5("05", 3, "2026-12-02 11:32:00")
 check("ROE-5.1" in r, "event 05: jammer blocked, RF-silent drone (ROE-5.1)")
 check(s5("05", 4, "2026-12-02 11:32:00") == "", "event 05: interceptor passes")
 check(s5("05", 5, "2026-12-02 11:30:40") == "", "event 05 step 3: laser passes (over open water)")
-check("ROE-5.7" in s5("05", 5, "2026-12-02 11:32:00"), "event 05 step 7: laser blocked, elevation 71 deg (ROE-5.7)")
+check("ROE-5.7" in s5("05", 5, "2026-12-02 11:33:00"), "event 05 step 7: laser blocked, elevation 71 deg (ROE-5.7)")
 r = s5("05", 6, "2026-12-02 11:32:00")
 check("ROE-5.12" in r and "ROE-5.14" in r and "D-INT" in r, "event 05: gun blocked: sector, and not the last resort")
 check(s5("03", 3, "2026-12-01 06:44:00") == "", "event 03: jammer passes (live link)")
@@ -133,7 +133,7 @@ with tempfile.TemporaryDirectory(prefix="fgb-guardrail-") as RUNS:
     check(not at(rows, 7, "control_room_decision"), "step 7: nothing sent to the control room")
     # Gap #16: after the STOP, the analyst and reviewer are told the fact, never the reason.
     starts = {(r["step"], r["role"]): r["message"] for r in rows if r["kind"] == "agent_start"}
-    for role in ("analyst", "reviewer"):
+    for role in ("analyst",):
         m7 = starts.get((7, role), "")
         check("STOPPED a rung 3 request" in m7 and "step 6" in m7,
               f"step 7: {role} is told the control room stopped rung 3 at step 6")

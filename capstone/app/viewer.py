@@ -4,10 +4,15 @@ Run (from the repository folder, GBUS-652-Coursework):
     .venv\\Scripts\\python.exe -m streamlit run capstone\\app\\viewer.py
 
 What it shows, for any event and any moment in it:
-  - header: event, time, weather, notices in effect
+  - banner: view, event, step, threat level, and the rung in effect at the end of the step
+    (rung 1 on any detection; 0 only if the analyst says it is not a drone)
+  - top right: Mode (playback / free dry run / live run) and, for live runs, the API key box
+  - DECISION AID PERFORMANCE box: PASS / ISSUE / FAIL against the answer key (performance.py)
+  - Step 0 (replays): a FIXED monitoring screen at Rung 0, before any detection. The 24x7
+    Alert tool it stands for is planned; it is not built.
   - map of Fort GBUS with each sensor's reports up to that moment, the track, and the pilot
   - system status board: every sensor and defeat option, green / yellow / red
-  - latest sensor readings
+  - one card per sensor with its readings at this step (full table below, collapsed)
   - replay of a saved run (read from runs/<run-id>/detail.jsonl): what the agents and people
     decided at that step. The Operator view never shows control-room-only information;
     the Control-room view adds it, plus the safety advice.
@@ -18,13 +23,17 @@ What it shows, for any event and any moment in it:
     The Operator view never shows a control-room request (it carries the safety advice).
     Control room: Approve, or STOP with a required reason. No time limit: nothing is carried
     out until the control room approves. The safety agent's call is shown in bold next to the buttons.
-Everything is read from the input files and run logs; nothing calls Claude.
+Everything is read from the input files and run logs; the page never asks Claude anything.
+API key (Live Run only): held in memory only, checked with a free model-list request, handed to
+pipeline.py on its standard input (never on the command line, in a file, or in a log), and the
+box is cleared when the run starts.
 """
 
 from __future__ import annotations
 
 import csv
 import datetime as dt
+import hashlib
 import html
 import json
 import os
@@ -42,6 +51,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import fgb_data as D                      # noqa: E402
+import performance                        # noqa: E402
 from site_map import build_site_figure    # noqa: E402
 
 RUNS = Path(os.environ.get("FGB_RUNS_DIR") or ROOT / "runs")   # tests point this at a temp folder
@@ -49,6 +59,30 @@ LIVE_LOG_STALE_S = 600      # a run whose log has not changed for 10 min (and no
 PENDING_STALE_S = 15        # the pipeline touches pending.json every 0.5 s while it waits
 MILESTONES = {"step_start", "agent_submit", "shown_to_operator", "operator_decision",
               "web_request", "control_room_decision", "step_end", "run_end"}
+STEP0 = "step0"             # the fixed monitoring screen before the first step
+TARGET_S = 30               # seconds: the step tempo Claude's time is compared with
+MODES = ["Playback Old Run", "Live Dry Run (Free with no AI)", "Live Run (Needs API Key)"]
+PLAYBACK, DRY_MODE, LIVE_MODE = MODES
+CARDS = [   # sensor, card title, (label, column)
+    ("S-RAD", "RADAR", [("Size class", "Radar size class"), ("Altitude (m)", "Altitude (m)"),
+                        ("Speed (m/s)", "Speed (m/s)"), ("Heading (deg)", "Heading (deg)"),
+                        ("Bearing (deg)", "Bearing (deg)"), ("Confidence", "Confidence (0-1)")]),
+    ("S-RF", "RF", [("Drone class", "Drone class"), ("Control link", "Control link present"),
+                    ("Protocol", "Protocol family"), ("Remote ID", "Remote ID"),
+                    ("Pilot located", "Pilot located (Y/N)"), ("Altitude, reported", "Altitude (m)"),
+                    ("Speed, reported", "Speed (m/s)"), ("Heading, reported", "Heading (deg)"),
+                    ("Confidence", "Confidence (0-1)")]),
+    ("S-GIM", "CAMERA", [("Drone class", "Drone class"), ("Visual ID", "Visual ID (Y/N)"),
+                         ("Payload seen", "Payload seen"), ("Blade spin seen", "Blade spin seen"),
+                         ("Channel", "Camera channel"), ("Bearing (deg)", "Bearing (deg)"),
+                         ("Elevation (deg)", "Elevation angle (deg)"), ("Confidence", "Confidence (0-1)")]),
+    ("S-WAC", "WIDE AREA CAMERA", [("Bearing (deg)", "Bearing (deg)"), ("Altitude (m)", "Altitude (m)"),
+                                   ("Speed (m/s)", "Speed (m/s)"), ("Heading (deg)", "Heading (deg)"),
+                                   ("Confidence", "Confidence (0-1)")]),
+    ("S-ACO", "ACOUSTIC", [("Drone class", "Drone class"), ("Altitude (m)", "Altitude (m)"),
+                           ("Speed (m/s)", "Speed (m/s)"), ("Heading (deg)", "Heading (deg)"),
+                           ("Confidence", "Confidence (0-1)")]),
+]
 SENSOR_STYLE = {   # how each sensor's reports are drawn
     "S-RAD": ("Radar", "circle", "#1f6feb"),
     "S-RF": ("RF", "diamond-open", "#8250df"),
@@ -68,8 +102,8 @@ st.set_page_config(page_title="Fort GBUS Counter-Drone", layout="wide")
 # Data
 # ---------------------------------------------------------------------------
 @st.cache_data
-def load_events() -> dict[str, list[dict]]:
-    with open(ROOT / "inputs" / "events.csv", newline="", encoding="utf-8") as f:
+def load_events(version: str | None = D.DATA_VERSION) -> dict[str, list[dict]]:
+    with open(D.events_file(version), newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     out: dict[str, list[dict]] = {}
     for r in rows:
@@ -82,9 +116,9 @@ def load_site() -> dict:
     return D.load_site()
 
 
-def runs_for(event_id: str, include_dry: bool = False, extra: str | None = None) -> list[str]:
-    """Saved runs for an event, oldest first. `extra`: a run that just finished (the pipeline
-    writes its index row a moment after the log ends, so it may not be listed yet)."""
+def runs_for(event_id: str, extra: str | None = None) -> list[str]:
+    """Saved REAL runs for an event, oldest first. `extra`: a run that just finished on this page
+    (it may be a dry run, or not yet in the index) and stays listed until you move off it."""
     path = RUNS / "run-index.csv"
     out: list[str] = []
     if path.exists():
@@ -92,11 +126,92 @@ def runs_for(event_id: str, include_dry: bool = False, extra: str | None = None)
             out = [r["run_id"] for r in csv.DictReader(f)
                    # spreadsheet programs may re-save False as FALSE and 07 as 7
                    if r["event"].strip().zfill(2) == event_id
-                   and (include_dry or r["dry_run"].strip().lower() == "false")
+                   and r["dry_run"].strip().lower() == "false"
                    and (RUNS / r["run_id"]).exists()]
     if extra and extra not in out and (RUNS / extra).exists():
         out.append(extra)
     return out
+
+
+def log_rows(run_id: str) -> list[dict]:
+    try:
+        lines = (RUNS / run_id / "detail.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    rows = []
+    for line in lines:
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            pass                                      # a line being written right now
+    return rows
+
+
+def data_version(run_id: str) -> str | None:
+    """Which sensor data a run used (None = no run selected: the current data)."""
+    if run_id == "(none)":
+        return D.DATA_VERSION
+    start = next((r for r in log_rows(run_id) if r.get("kind") == "run_start"), {})
+    return start.get("data", "v1-20s")
+
+
+def status_at(run_id: str, now: str, detected: bool = False) -> tuple[str, int]:
+    """(threat level, rung in effect) at the END of the last finished step up to `now`.
+    The rung changes only when a rung is approved: a recommendation, a pending request, a
+    refusal, or a block leaves the earlier rung of this event in place.
+    Once anything is detected the rung is at least 1 (ROE-4.1: rungs 0-1 are automatic), unless
+    the analyst has classified every track as not a drone: then it is 0."""
+    threat, rung, steps, tracks = "—", 0, {}, []
+    for r in log_rows(run_id):
+        if r.get("kind") == "step_start":
+            steps[r["step"]] = {"now": r["now"]}
+        elif r.get("step") in steps:
+            key = "analyst" if r["kind"] == "agent_submit" and r.get("role") == "analyst" else r["kind"]
+            steps[r["step"]][key] = r
+    for _, s in sorted(steps.items()):
+        if s["now"] > now or "step_end" not in s:
+            continue
+        if "analyst" in s:
+            threat = s["analyst"]["output"].get("threat_level", threat)
+            tracks = s["analyst"]["output"].get("tracks") or tracks
+        op, cr = s.get("operator_decision"), s.get("control_room_decision")
+        if not op:
+            continue
+        decision, requested = op["decision"]["decision"], op["requested_rung"]
+        dne = s.get("shown_to_operator", {}).get("shown", {}).get("do_not_engage")
+        if cr:
+            if cr["decision"]["decision"] == "approve":
+                rung = requested
+        elif not (requested >= 3 or decision == "reject" or (dne and decision != "override")
+                  or "guardrail_override_refused" in s):
+            rung = requested                          # within the operator's own authority
+    if tracks and all(t.get("classification") == "not a drone" for t in tracks):
+        return threat, 0
+    return threat, max(rung, 1) if detected else rung
+
+
+def sensor_cards(rows: list[dict], now: str) -> None:
+    """One card per sensor: what it reports at this step, large and top to bottom."""
+    here = [r for r in rows if r["Timestamp"] == now]
+    for col, (sid, title, fields) in zip(st.columns(len(CARDS)), CARDS):
+        mine = [r for r in here if r["Sensor ID"] == sid]
+        hits = [r for r in mine if r["Detection (Y/N)"] == "Y"]
+        color = SENSOR_STYLE[sid][2] if hits else "#6e7781"
+        body = (f"<div style='background:{color};color:white;padding:6px 10px;border-radius:6px 6px 0 0;"
+                f"font-weight:700;font-size:16px'>{title}<br><span style='font-size:14px'>"
+                f"{'DETECTING' if hits else 'NO DETECTION'}</span></div><div style='border:2px solid {color};"
+                f"border-radius:0 0 6px 6px;padding:8px 10px;font-size:17px;line-height:1.5'>")
+        for r in hits:
+            if len(hits) > 1:
+                body += f"<div style='font-weight:700;border-bottom:1px solid #ccc'>{r['Track ID']}</div>"
+            body += "".join(f"<div><span style='color:#57606a;font-size:13px'>{label}</span><br>"
+                            f"<b>{html.escape(r.get(c) or '—')}</b></div>" for label, c in fields)
+            if r.get("Sensor note"):
+                body += f"<div style='font-size:13px;margin-top:6px'><i>{html.escape(r['Sensor note'])}</i></div>"
+        if not hits:
+            note = "; ".join(r["Sensor note"] for r in mine if r.get("Sensor note"))
+            body += f"<div style='font-size:14px;color:#57606a'>{html.escape(note) or '—'}</div>"
+        col.markdown(body + "</div>", unsafe_allow_html=True)
 
 
 def last_step_time(run_id: str) -> str | None:
@@ -121,6 +236,10 @@ def run_step(run_id: str, now: str) -> dict | None:
         elif step is not None and r.get("step") == step:
             if r["kind"] == "agent_submit":
                 out[r["role"]] = r["output"]
+                if r.get("by") == "code":
+                    out["code_reviewer"] = True
+            elif r["kind"] == "update" and r.get("role") == "analyst":
+                out["changed"] = r["changed"]      # never the safety agent's: it holds control-room info
             elif r["kind"] in ("shown_to_operator", "operator_decision", "control_room_decision", "step_end"):
                 out[r["kind"]] = r
     return out or None
@@ -356,13 +475,16 @@ def cost_per_step(model: str = LAUNCH_MODEL) -> float | None:
     return cost / steps if steps else None
 
 
-def start_run(event: str, steps: str, dry: bool, reject: list[int]) -> None:
-    """Start pipeline.py --web in the background. The page never calls Claude itself; the pipeline does."""
+def start_run(event: str, steps: str, dry: bool, reject: list[int], key: str = "") -> None:
+    """Start pipeline.py --web in the background. The page never asks Claude anything itself; the
+    pipeline does. A real run gets the API key on standard input only."""
     cmd = [sys.executable, str(HERE / "pipeline.py"), "--event", event, "--steps", steps, "--web"]
     if dry:
         cmd.append("--dry-run")
         if reject:
             cmd += ["--dry-reject", ",".join(map(str, reject))]
+    else:
+        cmd.append("--key-stdin")
     RUNS.mkdir(parents=True, exist_ok=True)
     log = open(LAUNCH_LOG, "a", encoding="utf-8")
     log.write(f"\n=== {dt.datetime.now().isoformat(timespec='seconds')}  "
@@ -370,11 +492,43 @@ def start_run(event: str, steps: str, dry: bool, reject: list[int]) -> None:
               + (f", reviewer rejects {reject}" if dry and reject else "") + " ===\n")
     log.flush()
     proc = subprocess.Popen(cmd, cwd=str(HERE), stdout=log, stderr=subprocess.STDOUT,
+                            stdin=None if dry else subprocess.PIPE,
                             env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"},
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     log.close()
+    if not dry:
+        proc.stdin.write((key + "\n").encode("utf-8"))
+        proc.stdin.close()
     st.session_state["launched"] = {"proc": proc, "time": time.time(), "dry": dry}
-    st.rerun()
+
+
+def start_real_run(event: str, steps: str) -> None:
+    """Button callback: take the key out of the box, start the run, leave the box empty."""
+    key = st.session_state.get("api-key", "").strip()
+    st.session_state["api-key"] = ""
+    st.session_state.pop("key-check", None)
+    st.session_state["start-confirm"] = False            # every real run is confirmed again
+    if key:
+        start_run(event, steps, False, [], key)
+
+
+def check_key(key: str) -> str | None:
+    """None if Anthropic accepts the key, else why not. Lists models: no tokens, no cost.
+    The answer is remembered (by a fingerprint, in memory only) so it is asked once per key."""
+    mark = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    known = st.session_state.get("key-check")
+    if known and known[0] == mark:
+        return known[1]
+    import anthropic
+    try:
+        anthropic.Anthropic(api_key=key, max_retries=1, timeout=15).models.list(limit=1)
+        problem = None
+    except anthropic.AuthenticationError:
+        problem = "Anthropic did not accept this key."
+    except Exception as e:                                # noqa: BLE001  (never show the key)
+        problem = f"Could not check the key ({type(e).__name__})."
+    st.session_state["key-check"] = (mark, problem)
+    return problem
 
 
 def launch_status() -> None:
@@ -396,8 +550,9 @@ def launch_status() -> None:
         st.session_state.pop("launched")
 
 
-def start_run_panel() -> None:
-    with st.expander("Start a run", expanded=False):
+def start_run_panel(mode: str, key_ok: bool) -> None:
+    dry = mode == DRY_MODE
+    with st.expander("Start a run", expanded=True):
         ev = st.selectbox("Event", sorted(events), key="start-event",
                           format_func=lambda e: f"{e}  ·  {truth[e]['Date']} {truth[e]['Start time']}")
         n = len({r["Timestamp"] for r in events[ev]})
@@ -406,7 +561,6 @@ def start_run_panel() -> None:
             if which == "Choose" else []
         steps = {"All": "all", "Last only": "last"}.get(which) or ",".join(map(str, sorted(chosen)))
         count = n if which == "All" else 1 if which == "Last only" else len(chosen)
-        dry = st.checkbox("Dry run (free: no API calls, canned agent answers)", value=True, key="start-dry")
         reject: list[int] = []
         if dry:
             reject = st.multiselect("Dry-run reviewer REJECTs at steps (to test DO NOT ENGAGE)",
@@ -417,16 +571,47 @@ def start_run_panel() -> None:
         if dry:
             if st.button(f"Start DRY RUN: event {ev}, {count} step(s)", key="start-dry-btn", width="stretch"):
                 start_run(ev, steps, True, reject)
+                st.rerun()
         else:
             cps = cost_per_step()
             est = (f"about ${cps * count:.2f} (${cps:.2f} per step, from your past {LAUNCH_MODEL} runs)"
                    if cps else "unknown")
             st.warning(f"**REAL run: calls the Claude API and costs money.** Estimate: {est}.")
+            if not key_ok:
+                st.caption("Paste a valid API key in the box at the top right.")
             ok = st.checkbox("I confirm: start a REAL run", key="start-confirm")
-            if st.button(f"Start REAL run: event {ev}, {count} step(s)", key="start-real-btn", type="primary",
-                         disabled=not ok, width="stretch"):
-                start_run(ev, steps, False, [])
+            st.button(f"Start REAL run: event {ev}, {count} step(s)", key="start-real-btn", type="primary",
+                      disabled=not (ok and key_ok), width="stretch", on_click=start_real_run, args=(ev, steps))
         st.caption("Decisions are made on this page (--web). No time limits: the run waits for the people.")
+
+
+PERF_COLOR = {"PASS": "#1a7f37", "ISSUE": "#bf8700", "FAIL": "#cf222e"}
+
+
+def performance_box() -> None:
+    """DECISION AID PERFORMANCE: the run on screen against the answer key, up to this step."""
+    result, text, note = None, "No run selected", ""
+    if step0:
+        text = "Waiting for first step"
+    elif run_id != "(none)":
+        log = log_rows(run_id)
+        if log and log[0].get("dry_run"):
+            text = "Dry run: not graded"
+        else:
+            source = "events.csv" if data_version(run_id) == D.DATA_VERSION else "events-v1.csv"
+            p = performance.assess(log, event_id, now, times[-1], source)
+            result, text = p["result"], p["text"]
+            if result:
+                note = "Final checks included" if p["final"] else "So far; final checks at the last step"
+    color = PERF_COLOR.get(result, "#57606a")
+    st.markdown(
+        "<div style='border:6px solid #cf222e;border-radius:8px;padding:10px 12px;margin-top:12px;"
+        "text-align:center'><div style='font-weight:700;font-size:16px'>DECISION AID PERFORMANCE</div>"
+        f"<div style='font-size:34px;font-weight:800;color:{color}'>{result or '—'}</div>"
+        f"<div style='font-size:16px;color:{color}'>{html.escape(text)}</div>"
+        f"<div style='font-size:12px;color:#57606a'>{note}</div></div>"
+        "<div style='text-align:center;font-size:13px;margin-top:4px'>Valid for Test Runs only</div>",
+        unsafe_allow_html=True)
 
 
 ADVICE_COLOR = {"RECOMMEND STOP": "#cf222e", "CONCUR WITH CAUTIONS": "#bf8700", "CONCUR": "#1a7f37"}
@@ -518,6 +703,11 @@ def watch_live(sig: tuple | None) -> None:
 def decision_chain() -> None:
     """Agents' and people's decisions at this step (saved run or live run), plus live buttons."""
     st.markdown("#### Decision chain" + (" — LIVE" if follow else ""))
+    if step0:
+        st.info("**RUNG 0: monitoring, no drone detected.** Sensors are watching. The decision aid starts "
+                "when a drone is detected: move the Time slider to Step 1. (This is a fixed screen; the "
+                "24x7 Alert tool is planned, not built.)")
+        return
     if run_id == "(none)":
         st.caption("No saved run selected. Run the pipeline for this event to see the agents' decisions here.")
     else:
@@ -541,7 +731,22 @@ def decision_chain() -> None:
             cols = st.columns(3)
             cols[0].metric("Threat", a.get("threat_level", "—"))
             cols[1].metric("Analyst", f"RUNG {a['recommended_rung']}" if "recommended_rung" in a else "—")
-            cols[2].metric("Reviewer", (s.get("reviewer") or {}).get("verdict", "—"))
+            cols[2].metric("Reviewer (code)" if s.get("code_reviewer") else "Reviewer",
+                           (s.get("reviewer") or {}).get("verdict", "—"))
+            rev = s.get("reviewer") or {}
+            who = "Reviewer's check" if s.get("code_reviewer") else "Reviewer's analysis"
+            if rev.get("reasons") and not dne:           # a rejection shows its reasons in the red box below
+                st.markdown(f"**{who}:** {rev['reasons']}")
+            if rev.get("notes"):
+                st.markdown(f"**Reviewer's notes:** {rev['notes']}")
+            end = s.get("step_end")
+            if end:
+                secs = end.get("claude_seconds", (end.get("usage") or {}).get("seconds", 0)) or 0
+                color = "#1a7f37" if secs <= TARGET_S else "#cf222e"
+                st.markdown(f"**Claude time this step:** <span style='color:{color};font-weight:700'>"
+                            f"{secs:.0f} s</span> (target {TARGET_S} s)", unsafe_allow_html=True)
+            if s.get("changed"):
+                st.warning("**What changed since the last step:** " + " · ".join(s["changed"]))
             # Drone identity: the analyst's call, then what the sensors report (option b)
             for t in a.get("tracks", []):
                 yn = lambda v: "yes" if v else "no"           # noqa: E731
@@ -550,7 +755,7 @@ def decision_chain() -> None:
                             f"PVID {yn(t.get('pvid'))}")
             tids = [t.get("track_id") for t in a.get("tracks", [])] or [None]
             for tid in tids:
-                parts = sensor_identity(events[event_id], now, tid)
+                parts = sensor_identity(rows, now, tid)
                 if parts:
                     st.markdown(f"**Sensors report{f' ({tid})' if tid else ''}:** " + " · ".join(parts))
             if dne and shown.get("blocked_by") == "guardrail":
@@ -611,9 +816,28 @@ if not live and st.session_state.get("last_live"):
     finished = st.session_state.pop("last_live")
     if finished["followed"]:
         st.session_state["event"] = finished["event"]
-        st.session_state["incl-dry"] = st.session_state.get("incl-dry", False) or finished["dry"]
+        st.session_state["keep-run"] = finished["run_id"]
         st.session_state["replay-run"] = finished["run_id"]
         st.session_state["time"] = last_step_time(finished["run_id"]) or finished["now"]
+        st.session_state["time-for"] = (finished["event"], finished["run_id"])
+
+# Header: banner on the left (filled in below), Mode and API key box on the right.
+head_left, head_right = st.columns([3, 1])
+banner = head_left.empty()
+with head_right:
+    mode = st.selectbox("Mode", MODES, key="mode", disabled=bool(live))
+    key_on = mode == LIVE_MODE and not live
+    api_key = st.text_input("API Key", key="api-key", type="password", disabled=not key_on,
+                            autocomplete="new-password",
+                            placeholder="Paste your API key" if key_on else "Used for Live Run only").strip()
+    key_ok = False
+    if key_on and api_key:
+        problem = check_key(api_key)
+        key_ok = problem is None
+        if problem:
+            st.error(problem)
+        else:
+            st.caption("Key accepted. Used for one run, never saved.")
 
 with st.sidebar:
     st.markdown("### Fort GBUS")
@@ -621,39 +845,50 @@ with st.sidebar:
     follow = bool(live and live["now"]) and st.toggle("Follow the live run", value=True, key="follow")
     if follow:
         event_id, now = live["event"], live["now"]
-        times = sorted({r["Timestamp"] for r in events[event_id]})
-        st.markdown(f"**LIVE** run `{live['run_id']}`  \nEvent {event_id} · {now[11:]} · step {live['step']}"
-                    + ("  \n*dry run (no API calls)*" if live["dry_run"] else ""))
         run_id = live["run_id"]
+        events = load_events(data_version(run_id))
+        times = sorted({r["Timestamp"] for r in events[event_id]})
+        st.markdown(f"**LIVE** run `{live['run_id']}`  \nEvent {event_id} · step {live['step']}"
+                    + ("  \n*dry run (no API calls)*" if live["dry_run"] else ""))
         zoom = st.checkbox("Zoom to the action", value=True)
+        step0 = False
         st.session_state["last_live"] = {"run_id": live["run_id"], "event": event_id, "now": now,
                                          "dry": bool(live["dry_run"]), "followed": True}
     else:
         if live:
             st.caption(f"A live run is in progress: {live['run_id']}")
-        if live:
             st.session_state["last_live"] = {"run_id": live["run_id"], "event": live["event"],
                                              "now": live["now"], "dry": bool(live["dry_run"]), "followed": False}
         event_id = st.selectbox("Event", sorted(events), key="event",
                                 format_func=lambda e: f"{e}  ·  {truth[e]['Date']} {truth[e]['Start time']}")
-        times = sorted({r["Timestamp"] for r in events[event_id]})
-        if st.session_state.get("time") not in times:
-            st.session_state["time"] = times[-1]          # default: the event's last moment
-        now = st.select_slider("Time (replay)", options=times, key="time", format_func=lambda t: t[11:])
-        zoom = st.checkbox("Zoom to the action", value=True)
-        incl_dry = st.checkbox("Include dry runs", key="incl-dry")
-        runs = runs_for(event_id, incl_dry, finished["run_id"] if finished and finished["followed"] else None)
+        keep = st.session_state.get("keep-run")
+        runs = runs_for(event_id, keep if keep and f"-event-{event_id}" in keep else None)
         options = ["(none)"] + runs[::-1]
         if st.session_state.get("replay-run") not in options:
             st.session_state["replay-run"] = "(none)"
-        run_id = st.selectbox("Saved run to replay", options, key="replay-run") if runs else "(none)"
-    if not live and not st.session_state.get("launched"):
-        start_run_panel()
-    with st.expander("Escalation ladder (what the rungs mean)", expanded=True):
+        run_id = st.selectbox("Saved run to replay", options, key="replay-run")
+        if keep and run_id != keep:
+            st.session_state.pop("keep-run")            # moved off it: a dry run drops out of the list
+        events = load_events(data_version(run_id))
+        times = sorted({r["Timestamp"] for r in events[event_id]})
+        # Every event (and every saved run) starts at Step 0.
+        if st.session_state.get("time-for") != (event_id, run_id) or \
+                st.session_state.get("time") not in [STEP0, *times]:
+            st.session_state["time"] = STEP0
+            st.session_state["time-for"] = (event_id, run_id)
+        now = st.select_slider("Time (replay)", options=[STEP0, *times], key="time",
+                               format_func=lambda t: "Step 0" if t == STEP0 else t[11:])
+        step0 = now == STEP0
+        if step0:
+            now = times[0]                               # weather, notices, health: as the event opens
+        zoom = st.checkbox("Zoom to the action", value=True)
+    if mode != PLAYBACK and not live and not st.session_state.get("launched"):
+        start_run_panel(mode, key_ok)
+    with st.expander("Escalation ladder (what the rungs mean)", expanded=False):
         st.markdown("| Rung | Action | Min threat | Approval |\n|---|---|---|---|\n" + "\n".join(
             f"| {n} | {m['action']} | {m['min_threat']} | {m['approval']} |" for n, m in load_ladder().items()))
         st.caption("From ROE-4.1. Least force that works; step up only when needed.")
-    st.caption("All data is fictional. This page never calls Claude itself; runs (started here or from "
+    st.caption("All data is fictional. This page never asks Claude anything itself; runs (started here or from "
                "the command line) are done by pipeline.py.")
 
 watch_live(live_signature(live))
@@ -667,14 +902,23 @@ if finished:
                   "switch View to see both sides." if finished["followed"] else " Its log is in the runs folder."))
 
 rows = events[event_id]
+shown_rows = [] if step0 else rows                      # Step 0: nothing detected yet
 weather = D.get_weather(now, full=True)   # viewer: keep source / notional
 notices = D.get_notices(now)["notices"]
 health = D.get_health_status(now)["equipment"]
 
-# Header
-step_no = times.index(now) + 1
-st.markdown(f"## FORT GBUS · Counter-Drone {view} — Event {event_id} · "
-            f"{now[:10]} {now[11:]} · step {step_no} of {len(times)}")
+# Banner
+step_no = 0 if step0 else times.index(now) + 1
+if step0:
+    threat, rung = "NONE", 0
+else:
+    detected = any(r["Detection (Y/N)"] == "Y" and r["Timestamp"] <= now for r in rows)
+    if run_id == "(none)":
+        threat, rung = "—", 1 if detected else 0
+    else:
+        threat, rung = status_at(run_id, now, detected)
+banner.markdown(f"## FORT GBUS · Counter-Drone {view} — Event {event_id} · Step {step_no} of {len(times)} · "
+            f"Threat Level: {threat} · Rung: {rung}")
 c1, c2 = st.columns([1, 2])
 with c1:
     if weather.get("available"):
@@ -695,7 +939,7 @@ if follow:                                  # live: decisions first, above the m
 
 left, right = st.columns([3, 1])
 with left:
-    st.plotly_chart(event_map(rows, now, zoom), key="map")
+    st.plotly_chart(event_map(shown_rows, now, zoom and not step0), key="map")
 with right:
     st.markdown("#### System status")
     for group, ids in (("Sensors", D.SENSORS), ("Defeat options", D.DEFEAT)):
@@ -710,18 +954,25 @@ with right:
                         unsafe_allow_html=True)
     if view == "Control room":
         st.markdown("#### Control-room only")
-        cr = D.get_control_room_info(event_id, now)["entries"]
+        cr = [] if step0 else D.get_control_room_info(event_id, now)["entries"]
         if cr:
             for e in cr:
                 st.warning(f"**{e['control_room_id']}** {e['time'][11:]} — {e['source']}: {e['info']}")
         else:
             st.caption("No control-room information yet.")
+    performance_box()
 
 if not follow:
     st.markdown("---")
     decision_chain()
 
-# Latest readings
-with st.expander("Sensor readings at this moment"):
-    latest = [{k: v for k, v in r.items() if v} for r in rows if r["Timestamp"] == now]
+# Sensor cards, then the full table
+st.markdown("#### Sensor readings" + (" — nothing detected" if step0 else ""))
+if step0:
+    sensor_cards([{"Timestamp": now, "Sensor ID": sid, "Detection (Y/N)": "N",
+                   "Sensor note": "No detection"} for sid, _, _ in CARDS], now)
+else:
+    sensor_cards(rows, now)
+with st.expander("All readings"):
+    latest = [{k: v for k, v in r.items() if v} for r in shown_rows if r["Timestamp"] == now]
     st.dataframe(latest, hide_index=True)

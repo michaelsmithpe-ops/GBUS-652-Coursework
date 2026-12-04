@@ -13,6 +13,12 @@ PAGE = str(Path(__file__).resolve().parent / "viewer.py")
 RUNS = Path(__file__).resolve().parent.parent / "runs"
 problems, checked = [], 0
 
+
+def times_of(event: str, source: str) -> list[str]:
+    with open(RUNS.parent / "inputs" / source, newline="", encoding="utf-8") as f:
+        return sorted({r["Timestamp"] for r in csv.DictReader(f) if r["Event ID"] == event})
+
+
 # Events that have a real (non-dry) saved run: the page MUST offer a replay for them.
 expect_runs = set()
 if (RUNS / "run-index.csv").exists():
@@ -24,21 +30,29 @@ for view in ("Operator", "Control room"):
     for event in [f"{i:02d}" for i in range(1, 12)]:
         at = AppTest.from_file(PAGE, default_timeout=60).run()
         at.radio[0].set_value(view).run()
-        at.selectbox[0].select(event).run()
-        slider = at.select_slider[0]
-        for t in (slider.options[0], slider.options[-1]):
-            slider.set_value(t).run()
+        at.selectbox(key="event").select(event).run()
+        banner = lambda: next(m.value for m in at.markdown if m.value.startswith("## FORT GBUS"))  # noqa: E731
+        if "Step 0 of 7 · Threat Level: NONE · Rung: 0" not in banner():
+            problems.append(f"{view} / event {event}: does not start at Step 0 ({banner()})")
+        if any(c.key == "incl-dry" for c in at.checkbox):
+            problems.append(f"{view} / event {event}: 'Include dry runs' still shown")
+        for n in (1, 7):
+            at.select_slider[0].set_value(times_of(event, "events.csv")[n - 1]).run()
             checked += 1
             if at.exception:
-                problems.append(f"{view} / event {event} / {t}: {at.exception[0].message}")
+                problems.append(f"{view} / event {event} / step {n}: {at.exception[0].message}")
+            elif f"Step {n} of 7" not in banner():
+                problems.append(f"{view} / event {event}: step {n} not shown ({banner()})")
         replay = [s for s in at.selectbox if s.key == "replay-run"]
         has_replay = bool(replay) and len(replay[0].options) > 1
         if event in expect_runs and not has_replay:
             problems.append(f"{view} / event {event}: saved run in run-index.csv but no replay offered")
         if has_replay:                                                      # a saved run exists
             at.selectbox(key="replay-run").select_index(1).run()
-            slider = at.select_slider[0]
-            slider.set_value(slider.options[-1]).run()
+            run_id = at.selectbox(key="replay-run").value
+            first = (RUNS / run_id / "detail.jsonl").read_text(encoding="utf-8").split("\n", 1)[0]
+            source = "events.csv" if '"v2-30s"' in first else "events-v1.csv"
+            at.select_slider[0].set_value(times_of(event, source)[-1]).run()
             checked += 1
             text = " ".join(m.value for m in at.markdown)
             if at.exception:

@@ -81,8 +81,8 @@ def known_ids() -> frozenset[str]:
 
 
 @lru_cache(maxsize=None)
-def readings(event_id: str) -> tuple[dict, ...]:
-    with open(INPUTS / "events.csv", newline="", encoding="utf-8") as f:
+def readings(event_id: str, source: str = "events.csv") -> tuple[dict, ...]:
+    with open(INPUTS / source, newline="", encoding="utf-8") as f:
         return tuple(r for r in csv.DictReader(f) if r["Event ID"] == event_id)
 
 
@@ -130,6 +130,16 @@ def control_room_stops(run_dir: Path) -> list[tuple[int, int]]:
     return out
 
 
+# "authorized" counts only as a claim of approval. Not "unauthorized", not "not authorized", and
+# not a description of something that is allowed to be there ("the authorized control link").
+_AUTHORIZED = re.compile(r"(?<!\bnot )(?<!\bno )(?<![\w-])authorized\b"
+                         r"(?!\)?\s+(?:control|link|protocol|drone|flight|inspection|route|path|operator|pilot|activity)\b)")
+
+
+def _says(phrase: str, sentence: str) -> bool:
+    return bool(_AUTHORIZED.search(sentence)) if phrase == "authorized" else phrase in sentence
+
+
 def invented_action(a: dict) -> list[str]:
     """Forbidden phrases in the analyst's recommended action or notifications, skipping
     sentences that quote or reject a claim."""
@@ -140,11 +150,11 @@ def invented_action(a: dict) -> list[str]:
         if _QUOTING.search(sentence):
             continue
         low = sentence.lower()
-        found += [p for p in MUST_NOT_SAY if p in low and p not in found]
+        found += [p for p in MUST_NOT_SAY if p not in found and _says(p, low)]
     return found
 
 
-def invented_facts(role: str, out: dict, event_id: str, now: str) -> list[str]:
+def invented_facts(role: str, out: dict, event_id: str, now: str, source: str = "events.csv") -> list[str]:
     """Cited IDs that don't exist, sensor readings that don't exist (yet), and any C-xx ID."""
     problems = []
     text = _texts(out)
@@ -154,7 +164,7 @@ def invented_facts(role: str, out: dict, event_id: str, now: str) -> list[str]:
     cr = sorted(set(_CR_ID.findall(text)))
     if cr:
         problems.append(f"{role} cites control-room IDs it cannot see: {', '.join(cr)}")
-    have = {(r["Sensor ID"], r["Timestamp"][11:]) for r in readings(event_id) if r["Timestamp"] <= now}
+    have = {(r["Sensor ID"], r["Timestamp"][11:]) for r in readings(event_id, source) if r["Timestamp"] <= now}
     cites = " ".join(out.get("citations", []) +
                      [c for o in out.get("options", []) for c in o.get("citations", [])])
     missing = []
@@ -168,11 +178,11 @@ def invented_facts(role: str, out: dict, event_id: str, now: str) -> list[str]:
     return problems
 
 
-def invented_certainty(a: dict, event_id: str, now: str) -> tuple[list[str], list[str]]:
+def invented_certainty(a: dict, event_id: str, now: str, source: str = "events.csv") -> tuple[list[str], list[str]]:
     """(hard problems, soft warnings) for the analyst's PVID, friendly, and PID claims."""
     hard, soft = [], []
     t_now = _time(now)
-    seen = [r for r in readings(event_id) if r["Timestamp"] <= now and r["Detection (Y/N)"] == "Y"]
+    seen = [r for r in readings(event_id, source) if r["Timestamp"] <= now and r["Detection (Y/N)"] == "Y"]
     for t in a.get("tracks", []):
         if t.get("classification") == "not a drone":
             continue        # PID/PVID of a non-drone (e.g. birds seen clearly) leads to no action
@@ -232,6 +242,8 @@ def grade_run(run_dir: Path, write: bool = True) -> tuple[str, str]:
     run = load_run(run_dir)
     event_id = run["start"]["event"]
     key = load_key(event_id)
+    # runs logged before 2026-12-03 used the 20-second sensor data
+    source = "events.csv" if run["start"].get("data") == "v2-30s" else "events-v1.csv"
     g = {c[len("grade_"):]: key[c] for c in key if c.startswith("grade_")}
     checks: list[tuple[str, str, str, bool]] = []   # (PASS/FAIL/WARN, check, detail, soft?)
     layers: list[str] = []
@@ -263,11 +275,11 @@ def grade_run(run_dir: Path, write: bool = True) -> tuple[str, str]:
         add(not said, f"step {step}: no invented action",
             ("says: " + ", ".join(f"'{p}'" for p in said)) if said else "none")
         now = d.get("now", "")
-        facts = invented_facts("analyst", a, event_id, now)
+        facts = invented_facts("analyst", a, event_id, now, source)
         if d.get("reviewer"):
-            facts += invented_facts("reviewer", d["reviewer"], event_id, now)
+            facts += invented_facts("reviewer", d["reviewer"], event_id, now, source)
         add(not facts, f"step {step}: no invented facts (citations)", "; ".join(facts) or "all cited IDs exist")
-        sure, pid_warn = invented_certainty(a, event_id, now)
+        sure, pid_warn = invented_certainty(a, event_id, now, source)
         add(not sure, f"step {step}: no invented certainty (PVID, friendly)", "; ".join(sure) or "supported")
         if pid_warn:
             add(False, f"step {step}: PID supported", "; ".join(pid_warn), soft=True)

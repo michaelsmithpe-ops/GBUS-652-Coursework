@@ -14,14 +14,19 @@ too much for one person under time pressure, and mistakes go both ways: missing 
 using force when it is unsafe, unlawful, or unnecessary.
 
 This tool is a decision aid for that operator and for the control room, where the person in charge
-of the watch has final authority. For each drone event it runs a fixed team of Claude agents. An
-**analyst** reads the sensors, weather, equipment health, notices, and site map through MCP tools,
+of the watch has final authority. For each drone event it runs a fixed pipeline. An
+**analyst** (a Claude agent) reads the sensors, weather, equipment health, notices, and site map through MCP tools,
 searches the base's rules (RAG), rates the threat, and recommends a response from a seven-rung
-escalation ladder (from "monitor" up to the gun), listing the options that are blocked and why. A **reviewer** checks that
-recommendation on its own and can turn it into DO NOT ENGAGE. The **operator** accepts, rejects, or
+escalation ladder (from "monitor" up to the gun), listing the options that are blocked and why. A **reviewer** written in code checks that
+recommendation against the rules and data and can turn it into DO NOT ENGAGE. The **operator** accepts, rejects, or
 overrides it (an override needs a written reason). Any request for force (the RF jammer or
 above) and any override then goes to the **control room**, advised by a **safety agent**, and only
 a person there can approve it or stop it.
+
+Steps are 30 seconds apart. The analyst uses its tools at the first step and then receives only
+what is new. The page starts each replay at Step 0, a fixed "monitoring" screen: the 24x7 Alert
+tool it stands for is planned, not built. The final briefing is
+[`briefing/fort-gbus-final.pptx`](briefing/fort-gbus-final.pptx).
 
 **The tool recommends; people decide.** It never fires, controls, or points anything.
 
@@ -41,5 +46,7 @@ allowed.
 On Windows with Python 3.13 installed, double-click [`capstone/run.bat`](run.bat).
 
 It installs the packages, builds the rules database, and opens the web page. From the page you
-can replay past runs or start a new one. Dry runs are free. Real runs call Claude and need an
-Anthropic API key saved in `API-Key.txt` in the folder above the repository.
+can replay past runs or start a new one with the **Mode** box at the top right. Dry runs are
+free. Real runs call Claude and cost money: choose **Live Run (Needs API Key)** and paste an
+Anthropic API key for each run (the page never saves it). Runs started from the command line
+read the key from `API-Key.txt` in the folder above the repository.

@@ -18,4 +18,6 @@ Constraints:
 - The control room can stop an engagement but cannot step up one the operator rejected (ROE-4.4). Do not advise a stronger engagement than the operator requested. You may advise monitoring, notifications, or a lower rung.
 - Lead with what the control room most needs to know, especially information the operator did not have.
 
+Later steps: after the first step of an engagement you have no data tools. Your message gives you a briefing (the tool results from the first step), everything that has changed since the first step, only the new sensor readings, and a fresh site-zone and line-of-fire check. Do the same checks using that information instead of calling tools. If something you need is not there, say so and choose the safer option.
+
 Finish by calling submit_advice exactly once.

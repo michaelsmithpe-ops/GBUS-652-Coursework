@@ -40,10 +40,10 @@ def zone_ids(x, y) -> set[str]:
 
 
 # --- 1. Sensor readings: only up to the requested time -----------------------------------
-r = D.get_sensor_readings("07", "2026-12-03 08:20:40")
+r = D.get_sensor_readings("07", "2026-12-03 08:21:00")
 times = {x["Timestamp"] for x in r["readings"]}
-check("readings: event 07 up to 08:20:40 returns 3 steps x 5 sensors",
-      r["reading_count"] == 15 and max(times) == "2026-12-03 08:20:40", f"{r['reading_count']} readings")
+check("readings: event 07 up to 08:21:00 returns 3 steps x 5 sensors",
+      r["reading_count"] == 15 and max(times) == "2026-12-03 08:21:00", f"{r['reading_count']} readings")
 r = D.get_sensor_readings("10", "2026-12-05 15:30:00")
 check("readings: event 10 first step shows both tracks",
       {x.get("Track ID") for x in r["readings"]} >= {"T-1", "T-2"})
