@@ -1,5 +1,9 @@
 # Capstone Project Brief: Fort GBUS Counter-Drone Decision Aid
 
+> **Note:** this is the original planning brief, kept as written. The final design differs in
+> places: for example, the reviewer is now code rather than an AI agent, and there are 11 test
+> events rather than ten. See the [write-up](writeup.md) for what was built.
+
 *Draft 6 — working document. Updated with the decisions from the brainstorming session.*
 
 ## 1. The business problem
