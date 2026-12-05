@@ -26,13 +26,13 @@ a person there can approve it or stop it.
 Steps are 30 seconds apart. The analyst uses its tools at the first step and then receives only
 what is new. The page starts each replay at Step 0, a fixed "monitoring" screen: the 24x7 Alert
 tool it stands for is planned, not built. The final briefing is
-[`briefing/fort-gbus-final.pptx`](briefing/fort-gbus-final.pptx).
+[`briefing/fort-gbus-final-final.pptx`](briefing/fort-gbus-final-final.pptx).
 
 **The tool recommends; people decide.** It never fires, controls, or points anything.
 
 ## Demo
 
-**Demo video:** *coming soon (a 3–5 minute narrated screen recording of the tool at work).*
+**Demo video:** [Watch the 5-minute walkthrough on YouTube](https://youtu.be/cnt6Jc8Z1gw)
 
 The site map below is drawn by the tool from a made-up grid, not from real map imagery. It shows
 the sensors, the defeat options, the gun's danger zone over the lake, the U.S.–Canada border, and
@@ -43,9 +43,15 @@ allowed.
 
 ## How to Run
 
-On Windows with Python 3.13 installed, double-click [`capstone/run.bat`](run.bat).
+You need Windows with [Python 3.13](https://www.python.org/downloads/) installed.
 
-It installs the packages, builds the rules database, and opens the web page. From the page you
+1. [**Download the project (ZIP)**](https://github.com/michaelsmithpe-ops/GBUS-652-Coursework/archive/refs/heads/main.zip)
+   and unzip it (right-click, **Extract All**).
+2. In the unzipped folder, open `capstone` and double-click [`run.bat`](run.bat). If Windows warns
+   about a downloaded file, choose **More info**, then **Run anyway**.
+3. The first start takes a few minutes. The web page then opens in your browser.
+
+`run.bat` installs the packages, builds the rules database, and opens the web page. From the page you
 can replay past runs or start a new one with the **Mode** box at the top right. Dry runs are
 free. Real runs call Claude and cost money: choose **Live Run (Needs API Key)** and paste an
 Anthropic API key for each run (the page never saves it). Runs started from the command line

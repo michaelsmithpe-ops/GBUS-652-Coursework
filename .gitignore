@@ -234,3 +234,5 @@ capstone/runs/**/answer.json.tmp
 capstone/**/~$*
 # Capstone dry runs (free test runs, no Claude calls) are not part of the record
 capstone/runs/*-dryrun/
+# The demo video is on YouTube (link in capstone/README.md); keep the large file out of the repo
+capstone/*.mp4

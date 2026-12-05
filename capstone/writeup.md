@@ -335,8 +335,10 @@ blocked options and cited IDs, not the quality of the reasoning.
 | Event | What happened |
 |---|---|
 | 06 | The aid stayed at rung 2. The answer key expected rung 3 or 4. |
-| 08 | The analyst cited an ID that does not exist (H-16). The code reviewer rejected it, so the operator saw "DO NOT ENGAGE". |
-| 11 | The same kind of invented ID (H-09), also rejected by the code reviewer. |
+| 08 | A fault in my code, not an invented ID. The analyst wrote "H-16:50:00 all equipment operational", meaning equipment health at 16:50. The code read "H-16" as an equipment notice that does not exist and rejected the step, so the operator wrongly saw "DO NOT ENGAGE". |
+| 11 | The same fault: "H-09:40" (equipment health at 09:40) was read as notice "H-09". |
+
+I found this cause after the runs and have not fixed it. The scores here are as recorded.
 
 How to read these numbers:
 
