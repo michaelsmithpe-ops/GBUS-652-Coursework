@@ -97,6 +97,18 @@ EQUIP_NAMES = {"S-RF": "RF detection", "S-RAD": "Radar", "S-ACO": "Acoustic arra
 
 st.set_page_config(page_title="Fort GBUS Counter-Drone", layout="wide")
 
+# Text size x2 in the left sidebar, the right-hand status column and the decision chain.
+# Headings keep their size. (rem = the page's base size, so the text does not compound.)
+st.markdown("""<style>
+[data-testid="stSidebar"] p, [data-testid="stSidebar"] label, [data-testid="stSidebar"] span,
+.st-key-status-panel p, .st-key-status-panel span, .st-key-status-panel div,
+.st-key-decision-chain p, .st-key-decision-chain li, .st-key-decision-chain label,
+.st-key-decision-chain span, .st-key-decision-chain b, .st-key-decision-chain div,
+.st-key-decision-chain [data-testid="stMetricValue"], .st-key-decision-chain [data-testid="stMetricLabel"] {
+    font-size: 2rem !important;
+}
+</style>""", unsafe_allow_html=True)
+
 
 # ---------------------------------------------------------------------------
 # Data
@@ -934,13 +946,14 @@ with c2:
 
 if follow:                                  # live: decisions first, above the map
     st.markdown("---")
-    decision_chain()
+    with st.container(key="decision-chain"):
+        decision_chain()
     st.markdown("---")
 
 left, right = st.columns([3, 1])
 with left:
     st.plotly_chart(event_map(shown_rows, now, zoom and not step0), key="map")
-with right:
+with right.container(key="status-panel"):
     st.markdown("#### System status")
     for group, ids in (("Sensors", D.SENSORS), ("Defeat options", D.DEFEAT)):
         st.markdown(f"**{group}**")
@@ -964,7 +977,8 @@ with right:
 
 if not follow:
     st.markdown("---")
-    decision_chain()
+    with st.container(key="decision-chain"):
+        decision_chain()
 
 # Sensor cards, then the full table
 st.markdown("#### Sensor readings" + (" — nothing detected" if step0 else ""))
